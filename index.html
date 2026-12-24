@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<link rel="icon" href="data:,">
+<title>Private collection</title>
+<style id="cover-style">
+*{box-sizing:border-box}
+body{margin:0;background:#f9f6ed;color:#183d35;display:grid;place-items:center;min-height:100vh;min-height:100svh}
+main{max-width:28rem;width:calc(100% - 48px);padding:48px 0;text-align:center}
+.mark{display:flex;align-items:center;gap:24px;max-width:16rem;margin:auto;color:#95643d}
+.mark::before,.mark::after{content:'';height:1px;flex:1;background:#cbb598}
+h1{font:normal clamp(2rem,8vw,3.15rem)/1.16 Georgia,serif;letter-spacing:-.04em;margin:25px 0 12px}
+p{font:18px/1.5 Georgia,serif;color:#486056;max-width:22rem;margin:0 auto}
+form{margin:34px auto 0;max-width:22rem;text-align:left}
+label,button,#message{font:600 15px/1.4 system-ui,sans-serif}
+input,button{display:block;width:100%;border:1px solid #aaa897;border-radius:5px;padding:14px 15px}
+input{background:#fffef9;font:16px system-ui;color:#203d37;margin:8px 0 14px}
+button{background:#163c36;color:#fff8e6;border-color:#163c36;cursor:pointer}
+button:hover{background:#27564b}
+:focus-visible{outline:3px solid #b77940;outline-offset:3px}
+#message{color:#8a412c;font-size:14px;margin-top:16px}
+[hidden]{display:none}
+</style></head>
+<body>
+<main>
+<div class="mark" aria-hidden="true"><svg width="36" height="42" viewBox="0 0 36 42" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 18V12a9 9 0 0 1 18 0v6"/><rect x="3" y="18" width="30" height="21" rx="3"/><circle cx="18" cy="27" r="1.8"/><path d="M18 29v4"/></svg></div>
+<h1>Private collection</h1>
+<p id="intro">Open the full invitation link you received or paste it below.</p>
+<form id="unlock" autocomplete="off" hidden>
+<label for="link">Invitation link</label>
+<input type="password" id="link" autocomplete="off" spellcheck="false" autocapitalize="off" required>
+<button type="submit">Open collection</button>
+</form>
+<p id="message" role="status" aria-live="polite"></p>
+<noscript>Enable JavaScript to open your invitation.</noscript>
+</main>
+<script>
+;(()=>{
+  'use strict'
+  const fragment=location.hash
+  const home=new URL('./',location.href)
+  history.replaceState(null,'',home.pathname)
+  window.opener=null
+  if(window.top!==window.self)return
+  const form=document.getElementById('unlock')
+  const input=document.getElementById('link')
+  const message=document.getElementById('message')
+  const intro=document.getElementById('intro')
+  const prompt=intro.textContent
+  const enc=new TextEncoder()
+  let key, files
+  async function load(name, hash) {
+    if(name!=='index' && !/^[0-9a-f]{64}$/.test(hash)) throw Error('Missing resource')
+    const path=name==='index'?'volume.bin':'data/'+hash+'.bin'
+    const result=await fetch(new URL(path,home),{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',mode:'same-origin',cache:name==='index'?'no-cache':'default'})
+    if(!result.ok) throw Error('Unavailable')
+    const buf=new Uint8Array(await result.arrayBuffer())
+    return crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(0,12),additionalData:enc.encode('folio-v1/'+name)},key,buf.slice(12))
+  }
+  function fail(error){
+    key=null
+    intro.textContent=prompt
+    form.hidden=false
+    message.textContent=error
+    input.focus({preventScroll:true})
+  }
+  async function unlock(hash) {
+    if(!/^#open=[A-Za-z0-9_-]{43}$/.test(hash))return fail('Use the complete link from your invitation.')
+    if(!window.crypto?.subtle || !window.DecompressionStream)return fail('Please use an updated browser to open your invitation.')
+    form.hidden=true
+    intro.textContent='Opening your collection…'
+    message.textContent=''
+    let data
+    try{
+      const raw=Uint8Array.from(atob(hash.slice(6).replaceAll('-','+').replaceAll('_','/')+'='), c=>c.charCodeAt(0))
+      key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt'])
+      raw.fill(0)
+      const bytes=await load('index')
+      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+      data=await new Response(stream).json()
+    } catch(e){
+      return fail(e.name==='OperationError' ? 'This invitation didn’t open the collection. Check the link or ask for a new one.' : 'Couldn’t load the collection. Check your connection and try again.')
+    }
+    files=data.files
+    render(data.page)
+  }
+
+  const media=name=>name.endsWith('.pdf')?'application/pdf':name.endsWith('.html')?'text/html;charset=utf-8':name.endsWith('.png')?'image/png':'image/jpeg'
+  async function objectUrl(name) {
+    return URL.createObjectURL(new Blob([await load(name,files[name])],{type:media(name)}))
+  }
+  function render(page){
+    const html=new DOMParser().parseFromString(page,'text/html')
+    const scripts=Array.from(html.querySelectorAll('script'))
+    scripts.forEach(s=>s.remove())
+    document.title=html.title
+    document.getElementById('cover-style').remove()
+    for(const style of html.head.querySelectorAll('style')) document.head.append(style)
+    const ui=document.createElement('style')
+    ui.textContent='#lock-folio{margin-left:0}[data-scan]{background:#e9e4d8}#reader-status{font:500 15px/1.45 system-ui;position:fixed;z-index:1000;bottom:16px;left:50%;transform:translateX(-50%);padding:14px 18px;background:#163c36;color:#fff8e6;border-radius:5px;width:max-content;max-width:92%;box-shadow:0 3px 12px #0002}#reader-status a,#reader-status button{color:inherit;text-decoration:underline;background:none;border:0;cursor:pointer;font:inherit;padding:6px} @media print{#reader-status{display:none}}'
+    document.head.append(ui)
+    document.body.replaceWith(document.importNode(html.body,true))
+    const status=document.createElement('div')
+    status.id='reader-status'; status.hidden=true; status.setAttribute('role','status')
+    document.body.append(status)
+    function notice(label,action,callback){
+      status.textContent=label
+      status.hidden=!label
+      if(action){
+        const button=document.createElement('button')
+        button.textContent=action
+        button.onclick=()=>{notice('');callback()}
+        status.append(' ',button)
+      }
+    }
+    document.getElementById('lock-folio').onclick=()=>{
+      key=null
+      history.replaceState(null,'',home.pathname)
+      location.reload()
+    }
+    for(const script of scripts){
+      const trusted=document.createElement('script')
+      trusted.textContent=script.textContent
+      document.body.append(trusted)
+    }
+
+    const pending=new Map()
+    async function reveal(img){
+      if(pending.has(img))return pending.get(img)
+      if(!img.dataset.scan)return
+      const task=(async()=>{
+        const url=await objectUrl(img.dataset.scan)
+        img.src=url
+        await img.decode()
+        delete img.dataset.scan
+      })()
+      pending.set(img,task)
+      try{await task}finally{pending.delete(img)}
+    }
+    const observer=new IntersectionObserver(entries=>{
+      for(const {target,isIntersecting} of entries) if(isIntersecting){
+        observer.unobserve(target)
+        reveal(target).catch(()=>notice('A scan couldn’t load.','Retry',()=>observer.observe(target)))
+      }
+    },{rootMargin:'850px 0px'})
+    for(const img of document.querySelectorAll('img[data-scan]'))observer.observe(img)
+    async function printAll(){
+      notice('Preparing scans for printing…')
+      try{
+        const scans=Array.from(document.querySelectorAll('img[data-scan]'))
+        for(let i=0;i<scans.length;i+=4)await Promise.all(scans.slice(i,i+4).map(reveal))
+        notice('')
+        window.print()
+      }catch{notice('Some scans couldn’t load.','Retry',printAll)}
+    }
+    document.getElementById('print-folio').onclick=printAll
+
+    async function readRecord(a){
+      const name=a.dataset.record
+      const tab=window.open('about:blank','_blank')
+      if(tab){
+        tab.opener=null
+        tab.document.title='Opening record'
+        tab.document.body.style.cssText='background:#faf7ef;color:#203d37;font:20px Georgia,serif;text-align:center;padding:18vh 15px'
+        tab.document.body.textContent='Opening record…'
+      }else notice('Opening record…')
+      try{
+        const url=await objectUrl(name)
+        const dest=url+(a.dataset.place?'#'+a.dataset.place:'')
+        if(tab){
+          if(!tab.closed)tab.location.replace(dest)
+        }else{
+          notice('Ready.','Dismiss',()=>URL.revokeObjectURL(url))
+          const link=document.createElement('a')
+          link.href=dest;link.textContent='Open record';link.target='_blank';link.rel='noopener noreferrer'
+          status.prepend(link)
+        }
+      }catch{
+        if(tab&&!tab.closed)tab.close()
+        notice('The record couldn’t load.','Retry',()=>readRecord(a))
+      }
+    }
+    document.addEventListener('click',event=>{
+      const a=event.target.closest('a[data-record]')
+      if(a){event.preventDefault();readRecord(a)}
+    })
+    document.addEventListener('auxclick',event=>{
+      const a=event.target.closest('a[data-record]')
+      if(a && event.button===1){event.preventDefault();readRecord(a)}
+    })
+    window.scrollTo(0,0)
+  }
+
+  form.onsubmit=event=>{
+    event.preventDefault()
+    const value=input.value.trim()
+    input.value=''
+    if(!value.startsWith(home.href+'#open='))return fail('Paste the complete invitation for this collection.')
+    unlock(value.slice(home.href.length))
+  }
+  window.addEventListener('hashchange',()=>{
+    const link=location.hash
+    if(!link.startsWith('#open='))return
+    history.replaceState(null,'',home.pathname)
+    if(form.isConnected && !form.hidden)unlock(link)
+  })
+  if(fragment.startsWith('#open='))unlock(fragment)
+  else form.hidden=false
+})()
+
+</script>
+</body></html>
