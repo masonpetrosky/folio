@@ -128,12 +128,23 @@ button:hover{background:#27564b}
       document.body.append(trusted)
     }
 
-    const pending=new Map()
+    // Thumbnails, enlarged portraits and full records can all use one decrypted file.
+    const resources=new Map()
+    function resource(name){
+      if(!resources.has(name)){
+        resources.set(name,objectUrl(name).catch(error=>{
+          resources.delete(name)
+          throw error
+        }))
+      }
+      return resources.get(name)
+    }
+    const pending=new WeakMap()
     async function reveal(img){
       if(pending.has(img))return pending.get(img)
       if(!img.dataset.scan)return
       const task=(async()=>{
-        const url=await objectUrl(img.dataset.scan)
+        const url=await resource(img.dataset.scan)
         img.src=url
         await img.decode()
         delete img.dataset.scan
@@ -142,12 +153,26 @@ button:hover{background:#27564b}
       try{await task}finally{pending.delete(img)}
     }
     const observer=new IntersectionObserver(entries=>{
-      for(const {target,isIntersecting} of entries) if(isIntersecting){
+      for(const {target,isIntersecting} of entries) if(isIntersecting && target.isConnected){
         observer.unobserve(target)
-        reveal(target).catch(()=>notice('A scan couldn’t load.','Retry',()=>observer.observe(target)))
+        reveal(target).catch(()=>{
+          if(target.isConnected)notice('A scan couldn’t load.','Retry',()=>observer.observe(target))
+        })
       }
     },{rootMargin:'850px 0px'})
-    for(const img of document.querySelectorAll('img[data-scan]'))observer.observe(img)
+    // The archive also copies pictures into profiles and the dialog after startup.
+    function track(node,method){
+      if(node.nodeType!==Node.ELEMENT_NODE)return
+      if(node.matches('img[data-scan]'))observer[method](node)
+      for(const img of node.querySelectorAll('img[data-scan]'))observer[method](img)
+    }
+    track(document.body,'observe')
+    new MutationObserver(changes=>{
+      for(const change of changes){
+        for(const node of change.removedNodes)track(node,'unobserve')
+        for(const node of change.addedNodes)track(node,'observe')
+      }
+    }).observe(document.body,{childList:true,subtree:true})
     async function printAll(){
       notice('Preparing scans for printing…')
       try{
@@ -169,12 +194,13 @@ button:hover{background:#27564b}
         tab.document.body.textContent='Opening record…'
       }else notice('Opening record…')
       try{
-        const url=await objectUrl(name)
+        const shared=name.endsWith('.jpg')
+        const url=await (shared?resource(name):objectUrl(name))
         const dest=url+(a.dataset.place?'#'+a.dataset.place:'')
         if(tab){
           if(!tab.closed)tab.location.replace(dest)
         }else{
-          notice('Ready.','Dismiss',()=>URL.revokeObjectURL(url))
+          notice('Ready.','Dismiss',()=>{if(!shared)URL.revokeObjectURL(url)})
           const link=document.createElement('a')
           link.href=dest;link.textContent='Open record';link.target='_blank';link.rel='noopener noreferrer'
           status.prepend(link)
